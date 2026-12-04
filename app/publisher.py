@@ -48,6 +48,12 @@ class PublishResult:
     channel_link: str | None
 
 
+@dataclass
+class ChannelInfo:
+    title: str
+    username: str | None = None
+
+
 class TelegramPublisher:
     """Publishes prepared video files to a configured Telegram channel."""
 
@@ -70,10 +76,10 @@ class TelegramPublisher:
             logger.error("Telegram API healthcheck failed: %s", exc)
             return False
 
-    async def verify_channel_access(self, channel_id: str) -> str:
+    async def verify_channel_access(self, channel_id: str) -> ChannelInfo:
         """
         Verify that the bot can see the target channel and has permission to post.
-        Returns channel title for friendly admin confirmation.
+        Returns ChannelInfo(title, username) for friendly admin confirmation and template tags.
         """
         target: int | str = int(channel_id) if channel_id.lstrip("-").isdigit() else channel_id
         try:
@@ -94,7 +100,10 @@ class TelegramPublisher:
                     "У бота нет права «Публикация сообщений» (can_post_messages) в этом канале."
                 )
 
-            return chat.title or str(channel_id)
+            uname = getattr(chat, "username", None)
+            if not uname and channel_id.startswith("@"):
+                uname = channel_id.lstrip("@")
+            return ChannelInfo(title=chat.title or str(channel_id), username=uname)
         except PublishError:
             raise
         except TelegramForbiddenError as exc:

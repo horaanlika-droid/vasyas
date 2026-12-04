@@ -3,33 +3,59 @@ Entry point for TikTok to Telegram Auto Publisher Bot.
 
 Designed to work out of the box on Bothost, Docker, or any Linux VPS
 with just BOT_TOKEN and ADMIN_ID set in environment variables.
+Includes automatic pip bootstrap if the hosting panel skipped installing requirements.txt.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
+import subprocess
 import sys
+from pathlib import Path
 
-from aiogram import Bot, Dispatcher
-from aiogram.types import BotCommand
 
-from app.config import load_config
-from app.database import Database
-from app.downloaders import CompositeTikTokDownloader, TikWMDownloader, YtDlpDownloader
-from app.handlers import build_router
-from app.logger import setup_logging
-from app.processor import VideoProcessor
-from app.publisher import TelegramPublisher
-from app.queue_worker import TaskQueueManager
-from app.utils.ffmpeg_locator import get_ffmpeg_path
+def _ensure_dependencies() -> None:
+    """
+    Some bot hosting panels run `python main.py` directly without installing `requirements.txt`.
+    Check core runtime imports and auto-install `requirements.txt` once if missing.
+    """
+    required_modules = ("aiogram", "yt_dlp", "aiohttp", "dotenv")
+    missing = [mod for mod in required_modules if importlib.util.find_spec(mod) is None]
+    if not missing:
+        return
+
+    req_file = Path(__file__).resolve().parent / "requirements.txt"
+    print(
+        f"[BOOTSTRAP] Missing packages ({', '.join(missing)}). Installing from {req_file}...",
+        flush=True,
+    )
+    subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", str(req_file)])
+
+
+_ensure_dependencies()
+
+from aiogram import Bot, Dispatcher  # noqa: E402
+from aiogram.types import BotCommand  # noqa: E402
+
+from app.config import load_config  # noqa: E402
+from app.database import Database  # noqa: E402
+from app.downloaders import CompositeTikTokDownloader, TikWMDownloader, YtDlpDownloader  # noqa: E402
+from app.handlers import build_router  # noqa: E402
+from app.logger import setup_logging  # noqa: E402
+from app.processor import VideoProcessor  # noqa: E402
+from app.publisher import TelegramPublisher  # noqa: E402
+from app.queue_worker import TaskQueueManager  # noqa: E402
+from app.utils.ffmpeg_locator import get_ffmpeg_path  # noqa: E402
 
 
 async def _set_bot_commands(bot: Bot) -> None:
     commands = [
         BotCommand(command="start", description="Приветствие и инструкция"),
-        BotCommand(command="help", description="Как пользоваться ботом"),
         BotCommand(command="status", description="Статус последней задачи"),
+        BotCommand(command="admin", description="Админ-панель (для владельца)"),
+        BotCommand(command="help", description="Справка"),
     ]
     await bot.set_my_commands(commands)
 
@@ -50,12 +76,13 @@ async def run_bot() -> None:
         default_channel_id=config.default_channel_id,
         default_owner_only=config.default_owner_only,
         default_include_caption=config.default_include_caption,
+        default_caption_template=config.default_caption_template,
     )
 
     bot = Bot(token=config.bot_token)
     dp = Dispatcher()
 
-    # Modular downloader: primary yt-dlp + automatic fallback TikWM
+    # Modular downloader: primary yt-dlp + automatic fallback TikWM (clean no-watermark streams)
     downloader = CompositeTikTokDownloader(
         providers=[
             YtDlpDownloader(

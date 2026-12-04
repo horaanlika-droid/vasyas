@@ -152,7 +152,14 @@ class YtDlpDownloader(VideoDownloader):
         )
         title = (info.get("title") or "").strip()
         description = (info.get("description") or title).strip()
-        author = (info.get("uploader") or info.get("creator") or "").strip()
+        # uploader_id in yt-dlp TikTok extractor is the @handle (e.g. 'lolopopsel'),
+        # whereas uploader may be display nickname
+        author = (
+            info.get("uploader_id")
+            or info.get("uploader")
+            or info.get("creator")
+            or ""
+        ).strip().lstrip("@")
 
         return VideoMetadata(
             video_id=video_id,

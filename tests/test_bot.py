@@ -40,8 +40,9 @@ from app.downloaders.ytdlp_downloader import classify_ytdlp_error
 from app.handlers import build_router
 from app.logger import SecretMaskingFilter
 from app.processor import VideoProcessingError, VideoProcessor
-from app.publisher import PublishError, TelegramPublisher
+from app.publisher import ChannelInfo, PublishError, TelegramPublisher
 from app.queue_worker import TaskQueueManager
+from app.utils.caption import render_post_caption
 from app.utils.ffmpeg_locator import get_ffmpeg_path
 from app.utils.urls import (
     extract_tiktok_urls,
@@ -67,8 +68,32 @@ def test_config_requires_only_token_and_admin_id(monkeypatch: pytest.MonkeyPatch
     assert cfg.admin_id == 777888999
     assert cfg.default_channel_id is None
     assert cfg.max_file_size_mb == 50
-    assert cfg.default_include_caption is False
+    assert cfg.default_include_caption is True
+    assert cfg.default_caption_template == "{author}\n\n#tiktok{channel}"
     assert cfg.default_owner_only is False
+
+
+def test_caption_template_rendering() -> None:
+    meta = VideoMetadata(
+        video_id="7351234567890123456",
+        canonical_url="https://www.tiktok.com/@lolopopsel/video/7351234567890123456",
+        title="Some TikTok Title",
+        description="Some TikTok Description",
+        author="lolopopsel",
+    )
+    rendered = render_post_caption(
+        template="{author}\n\n#tiktok{channel}",
+        metadata=meta,
+        channel_username="@tikitokirussia",
+    )
+    assert rendered == "@lolopopsel\n\n#tiktok@tikitokirussia"
+
+    custom = render_post_caption(
+        template="{author}\n{description}\n\n#tiktok@customtag",
+        metadata=meta,
+        channel_username="@tikitokirussia",
+    )
+    assert custom == "@lolopopsel\nSome TikTok Description\n\n#tiktok@customtag"
 
 
 def test_secret_masking_filter() -> None:
@@ -388,10 +413,10 @@ async def test_end_to_end_publish_flow_and_cleanup(tmp_path: Path) -> None:
         assert any("Подготавливаю публикацию" in t for t in edited_texts)
         assert any("Видео опубликовано" in t for t in edited_texts)
 
-        # Verify Telegram channel video call had streaming + 9:16 dimensions + no caption by default
+        # Verify Telegram channel video call had streaming + 9:16 dimensions + formatted caption
         send_kwargs = bot.send_video.call_args.kwargs
         assert send_kwargs["chat_id"] == "@my_test_channel"
-        assert send_kwargs["caption"] is None
+        assert send_kwargs["caption"] == "@author\n\n#tiktok@my_test_channel"
         assert send_kwargs["supports_streaming"] is True
         assert send_kwargs["width"] == 540
         assert send_kwargs["height"] == 960
@@ -526,7 +551,9 @@ async def test_full_dispatcher_commands_and_acl(tmp_path: Path) -> None:
     bot = Bot(token="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789", session=DummySession())
 
     publisher = TelegramPublisher(bot=bot)
-    publisher.verify_channel_access = AsyncMock(return_value="My TikTok Channel")
+    publisher.verify_channel_access = AsyncMock(
+        return_value=ChannelInfo(title="My TikTok Channel", username="my_tiktok_channel")
+    )
     queue = MagicMock()
     queue.active_count = 0
     queue.pending_count = 0
@@ -572,10 +599,99 @@ async def test_full_dispatcher_commands_and_acl(tmp_path: Path) -> None:
         assert any("Канал назначения установлен" in r for r in replies)
         replies.clear()
 
-        # 4. Admin sends TikTok link -> receives "Получена ссылка." and job is queued
-        await dp.feed_update(bot, make_update(1001, "https://vm.tiktok.com/ZMrTest99/", 4))
+        # 4. Admin opens interactive /admin panel and sees template preview
+        await dp.feed_update(bot, make_update(1001, "/admin", 4))
+        assert any("АДМИН-ПАНЕЛЬ БОТА" in r and "#tiktok@my_tiktok_channel" in r for r in replies)
+        replies.clear()
+
+        # 5. Admin sends TikTok link -> receives "Получена ссылка." and job is queued
+        await dp.feed_update(bot, make_update(1001, "https://vm.tiktok.com/ZMrTest99/", 5))
         assert any("Получена ссылка." in r for r in replies)
         queue.enqueue.assert_awaited_once()
+    finally:
+        await bot.session.close()
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_admin_panel_caption_template_edit(tmp_path: Path) -> None:
+    """Verify editing caption template through FSM state (like clicking 'Изменить шаблон подписи' in /admin)."""
+    from datetime import datetime, timezone
+    from aiogram import Bot, Dispatcher
+    from aiogram.client.session.base import BaseSession
+    from aiogram.methods import EditMessageText, SendMessage
+    from aiogram.types import CallbackQuery, Chat, Message, Update, User
+
+    sent_texts: list[str] = []
+
+    class DummySession(BaseSession):
+        async def close(self) -> None:
+            pass
+
+        async def make_request(self, bot, method, timeout=None):
+            if isinstance(method, (SendMessage, EditMessageText)):
+                sent_texts.append(method.text)
+                return Message(
+                    message_id=200,
+                    date=datetime.now(timezone.utc),
+                    chat=Chat(id=1001, type="private"),
+                    text=method.text,
+                )
+            return True
+
+        async def stream_content(self, url, headers=None, timeout=30, chunk_size=65536, raise_for_status=True):
+            yield b""
+
+    db = Database(db_path=tmp_path / "adm_fsm.db", admin_id=1001)
+    await db.connect(default_channel_id="@tikitokirussia")
+
+    bot = Bot(token="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ123456789", session=DummySession())
+    publisher = TelegramPublisher(bot=bot)
+    queue = MagicMock()
+    dp = Dispatcher()
+    dp.include_router(build_router(db=db, queue=queue, publisher=publisher))
+
+    admin_user = User(id=1001, is_bot=False, first_name="Owner")
+    private_chat = Chat(id=1001, type="private")
+
+    try:
+        # 1. Admin taps inline button "adm:edit_tpl"
+        cb_msg = Message(
+            message_id=10,
+            date=datetime.now(timezone.utc),
+            chat=private_chat,
+            text="⚙️ АДМИН-ПАНЕЛЬ БОТА",
+        )
+        cb_update = Update(
+            update_id=10,
+            callback_query=CallbackQuery(
+                id="cb1",
+                from_user=admin_user,
+                chat_instance="ci1",
+                message=cb_msg,
+                data="adm:edit_tpl",
+            ),
+        )
+        await dp.feed_update(bot, cb_update)
+        assert any("РЕДАКТИРОВАНИЕ ШАБЛОНА ПОДПИСИ" in t for t in sent_texts)
+        sent_texts.clear()
+
+        # 2. Admin sends new custom template text
+        new_template = "{author}\n\n#tiktok@tikitokirussia"
+        msg_update = Update(
+            update_id=11,
+            message=Message(
+                message_id=11,
+                date=datetime.now(timezone.utc),
+                chat=private_chat,
+                from_user=admin_user,
+                text=new_template,
+            ),
+        )
+        await dp.feed_update(bot, msg_update)
+
+        assert await db.get_caption_template() == new_template
+        assert any("Новый шаблон подписи сохранён" in t and "@lolopopsel\n\n#tiktok@tikitokirussia" in t for t in sent_texts)
     finally:
         await bot.session.close()
         await db.close()

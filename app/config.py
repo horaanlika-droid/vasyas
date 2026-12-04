@@ -12,9 +12,12 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
 
-load_dotenv()
+    load_dotenv()
+except ModuleNotFoundError:
+    pass
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -56,8 +59,9 @@ class Config:
     retry_base_delay_sec: float = 2.0
     worker_concurrency: int = 1
 
-    # By default publish clean video without extra text/caption
-    default_include_caption: bool = False
+    # By default publish formatted caption (@author + #tiktok@channel), editable in /admin panel
+    default_include_caption: bool = True
+    default_caption_template: str = "{author}\n\n#tiktok{channel}"
     # By default only ADMIN_ID (or explicitly allowed users in DB) can use the bot
     default_owner_only: bool = False
 
@@ -126,6 +130,7 @@ def load_config() -> Config:
         max_retries=_parse_int(os.getenv("MAX_RETRIES"), 3),
         retry_base_delay_sec=float(os.getenv("RETRY_BASE_DELAY_SEC", "2.0")),
         worker_concurrency=max(1, _parse_int(os.getenv("WORKER_CONCURRENCY"), 1)),
-        default_include_caption=_parse_bool(os.getenv("INCLUDE_CAPTION"), False),
+        default_include_caption=_parse_bool(os.getenv("INCLUDE_CAPTION"), True),
+        default_caption_template=os.getenv("CAPTION_TEMPLATE", "{author}\n\n#tiktok{channel}"),
         default_owner_only=_parse_bool(os.getenv("OWNER_ONLY"), False),
     )
