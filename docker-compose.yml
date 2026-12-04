@@ -1,0 +1,10 @@
+services:
+  tiktok-publisher-bot:
+    build: .
+    container_name: tiktok-publisher-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
