@@ -1,6 +1,6 @@
 """
-Entry point alias `bot.py` for Bothost.ru and standard Telegram bot hosting panels
-that default to running `python bot.py`.
+Entry point alias `bot.py` for Bothost.ru and standard Telegram bot hosting panels.
+Includes automatic dependency self-bootstrap if the host container skips `pip install -r requirements.txt`.
 """
 
 from main import main

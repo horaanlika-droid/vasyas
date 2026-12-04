@@ -29,6 +29,7 @@ from app.database import Database
 from app.downloaders.base import DownloadError, VideoDownloader
 from app.processor import VideoProcessingError, VideoProcessor
 from app.publisher import PublishError, TelegramPublisher
+from app.utils.caption import render_post_caption
 from app.utils.urls import extract_video_id_from_url
 
 logger = logging.getLogger(__name__)
@@ -300,7 +301,14 @@ class TaskQueueManager:
 
             caption: str | None = None
             if await self._db.include_caption():
-                caption = downloaded.metadata.description or downloaded.metadata.title or None
+                template = await self._db.get_caption_template()
+                channel_uname = await self._db.get_channel_username()
+                caption = render_post_caption(
+                    template=template,
+                    metadata=downloaded.metadata,
+                    channel_username=channel_uname,
+                    fallback_url=job.url,
+                )
 
             await self._db.update_task(job.task_id, "publishing", video_id=video_id)
             pub_result = await self._publisher.publish_video(
